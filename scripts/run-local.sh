@@ -13,6 +13,7 @@ TOOLS_DIR=".devsecops-tools"
 TRIVY_CACHE_DIR=""
 TODAY=""
 OFFLINE_TRIVY="false"
+INCLUDE_DEV_DEPS="false"
 BETTERLEAKS_MODE="fs"
 
 usage() {
@@ -27,6 +28,7 @@ Options:
   --tools-dir PATH        Directory containing bin/ and rules/ (default: .devsecops-tools)
   --trivy-cache-dir PATH  Trivy cache directory (default: <tools-dir>/trivy-cache)
   --betterleaks-mode MODE fs or git (default: fs)
+  --include-dev-deps      Pass --include-dev-deps to Trivy
   --offline-trivy         Pass --skip-db-update --skip-java-db-update --skip-check-update to Trivy
   --today YYYY-MM-DD      Override UTC evaluation date for policy expiry checks
   -h, --help              Show this help
@@ -41,6 +43,7 @@ while [ "$#" -gt 0 ]; do
     --tools-dir) TOOLS_DIR="$2"; shift 2 ;;
     --trivy-cache-dir) TRIVY_CACHE_DIR="$2"; shift 2 ;;
     --betterleaks-mode) BETTERLEAKS_MODE="$2"; shift 2 ;;
+    --include-dev-deps) INCLUDE_DEV_DEPS="true"; shift 1 ;;
     --offline-trivy) OFFLINE_TRIVY="true"; shift 1 ;;
     --today) TODAY="$2"; shift 2 ;;
     -h|--help) usage; exit 0 ;;
@@ -124,6 +127,9 @@ TRIVY_ARGS=(
   --exit-code 0
   --skip-dirs .git
 )
+if [ "$INCLUDE_DEV_DEPS" = "true" ]; then
+  TRIVY_ARGS+=(--include-dev-deps)
+fi
 if [ "$OFFLINE_TRIVY" = "true" ]; then
   TRIVY_ARGS+=(--skip-db-update --skip-java-db-update --skip-check-update)
 fi
@@ -132,6 +138,7 @@ fi
 echo "==> [4/4] SARIF gate"
 GATE_ARGS=(
   --policy "$POLICY"
+  --base-dir "$TARGET_ABS"
   --sarif "opengrep=$OUT_ABS/opengrep.sarif"
   --sarif "betterleaks=$OUT_ABS/betterleaks.sarif"
   --sarif "trivy=$OUT_ABS/trivy.sarif"

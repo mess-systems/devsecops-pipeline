@@ -454,5 +454,129 @@ tools:
                 gate.load_policy(pol_path)
 
 
+
+class Stage2GateTests(unittest.TestCase):
+    def _write_files(self, tmp: str, policy_text: str, reports: dict[str, dict]) -> tuple[Path, list]:
+        pol_path = Path(tmp) / "policy.yaml"
+        pol_path.write_text(policy_text, encoding="utf-8")
+        specs = []
+        for tool_name, doc in reports.items():
+            p = Path(tmp) / f"{tool_name}.sarif"
+            p.write_text(json.dumps(doc), encoding="utf-8")
+            specs.append((tool_name, p))
+        return pol_path, specs
+
+    def test_base_dir_relativizes_file_uri_and_matches_exception(self) -> None:
+        policy_text = """
+version: 1
+tools:
+  osv-scanner:
+    enabled: true
+    block_at: high
+    warn_at: low
+  shellcheck:
+    enabled: true
+    block_at: high
+    warn_at: low
+exceptions:
+  - id: EXC-SC
+    tool: shellcheck
+    rule_id: SC2034
+    path: "scripts/check-forbidden.sh"
+    reason: "Nameref usage via local -n."
+    expires: "2027-06-30"
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            repo_dir = Path(tmp) / "repo"
+            repo_dir.mkdir()
+            pol_path, specs = self._write_files(
+                tmp,
+                policy_text,
+                {
+                    "osv-scanner": _make_sarif(
+                        "osv-scanner",
+                        [
+                            _make_result(
+                                "CVE-2023-54404",
+                                f"file://{repo_dir.resolve()}/bun.lock",
+                                level="warning",
+                                message="Package 'zod@3.25.76' is vulnerable.",
+                            )
+                        ],
+                        rules=[
+                            {
+                                "id": "CVE-2023-54404",
+                                "properties": {"security-severity": "8.2"},
+                            }
+                        ],
+                    ),
+                    "shellcheck": _make_sarif(
+                        "shellcheck",
+                        [
+                            _make_result(
+                                "SC2034",
+                                f"{repo_dir.resolve()}/scripts/check-forbidden.sh",
+                                level="warning",
+                                line=103,
+                                message="unused var",
+                            )
+                        ],
+                    ),
+                },
+            )
+            pol = gate.load_policy(pol_path)
+            _, report, rc = gate.evaluate_gate(
+                specs,
+                pol,
+                today=dt.date(2026, 12, 27),
+                base_dir=repo_dir,
+            )
+        self.assertEqual(rc, 1)
+        self.assertEqual(len(report["blocked"]), 1)
+        self.assertEqual(report["blocked"][0]["path"], "bun.lock")
+        self.assertEqual(report["blocked"][0]["severity"], "high")
+        self.assertEqual(len(report["excepted"]), 1)
+        self.assertEqual(report["excepted"][0]["path"], "scripts/check-forbidden.sh")
+
+    def test_trivy_multiline_message_prefers_detail_line(self) -> None:
+        policy_text = """
+version: 1
+tools:
+  trivy:
+    enabled: true
+    block_at: high
+    warn_at: low
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            pol_path, specs = self._write_files(
+                tmp,
+                policy_text,
+                {
+                    "trivy": _make_sarif(
+                        "Trivy",
+                        [
+                            _make_result(
+                                "DS-0026",
+                                "Dockerfile",
+                                level="note",
+                                message=(
+                                    "Artifact: Dockerfile\n"
+                                    "Type: dockerfile\n"
+                                    "Severity: LOW\n"
+                                    "Message: Add HEALTHCHECK instruction in your Dockerfile"
+                                ),
+                            )
+                        ],
+                    )
+                },
+            )
+            pol = gate.load_policy(pol_path)
+            _, report, rc = gate.evaluate_gate(specs, pol, today=dt.date(2026, 12, 27))
+        self.assertEqual(rc, 0)
+        self.assertEqual(
+            report["warned"][0]["message"],
+            "Message: Add HEALTHCHECK instruction in your Dockerfile",
+        )
+
 if __name__ == "__main__":
     unittest.main()

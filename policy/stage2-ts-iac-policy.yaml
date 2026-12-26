@@ -1,0 +1,44 @@
+# Default Stage 2 DevSecOps SARIF gate policy (TS/Bun + Dockerfile + Shell + GH Actions + SCA)
+# Normalized severity levels: unknown < low < medium < high < critical
+
+version: 1
+
+defaults:
+  block_at: high
+  warn_at: low
+
+tools:
+  opengrep:
+    enabled: true
+    block_at: high
+    warn_at: low
+  betterleaks:
+    enabled: true
+    block_at: medium
+    warn_at: low
+  trivy:
+    enabled: true
+    block_at: high
+    warn_at: low
+    ignore_repo_license_files: true
+  hadolint:
+    enabled: true
+    block_at: high
+    warn_at: low
+  shellcheck:
+    enabled: true
+    block_at: high
+    warn_at: low
+  zizmor:
+    enabled: true
+    block_at: high
+    warn_at: low
+  osv-scanner:
+    enabled: true
+    block_at: high
+    warn_at: low
+
+# Each exception requires: id, tool, rule_id, reason, expires (YYYY-MM-DD).
+# Optional: path (glob matched against normalized repo-relative path), owner.
+# Expired exceptions always fail the gate.
+exceptions: []
