@@ -188,6 +188,15 @@ make install-stage2
 make scan-stage2 TARGET=/path/to/repo
 ```
 
+## Requirements
+
+Requirements derived (in our own words, citing [dso.jet.su](https://dso.jet.su/) by link only)
+from the Jet Infosystems SAST testing methodology, including coverage status against Stage 1/2
+and the KotlinMeter quality-evaluation plan (SASTmeter runs stay private):
+
+- English: [`docs/requirements.en.md`](docs/requirements.en.md)
+- Russian: [`docs/requirements.md`](docs/requirements.md)
+
 ## Roadmap (Not Yet Implemented)
 
 - Language-specific SAST for JVM/Kotlin (SpotBugs + Find Security Bugs), Go (`gosec`),
