@@ -30,10 +30,10 @@ on:
         required: false
         default: ".devsecops/policy.yaml"
       betterleaks_mode:
-        description: "betterleaks scan mode: fs or git"
+        description: "betterleaks scan mode: git (full history, CI default) or fs"
         type: string
         required: false
-        default: "fs"
+        default: "git"
       python_version:
         description: "Python version for converter and SARIF gate"
         type: string
@@ -106,7 +106,7 @@ jobs:
             --policy "$POLICY_ARG" \
             --out-dir reports \
             --tools-dir "${RUNNER_TEMP:-/tmp}/devsecops-tools" \
-            --betterleaks-mode "${INPUT_BL_MODE:-fs}"
+            --betterleaks-mode "${INPUT_BL_MODE:-git}"
           GATE_RC=$?
           if [ -n "${GITHUB_STEP_SUMMARY:-}" ] && [ -f reports/summary.md ]; then
             cat reports/summary.md >> "$GITHUB_STEP_SUMMARY"

@@ -340,6 +340,119 @@ tools:
         self.assertEqual(proc.returncode, 2)
         self.assertIn("trivy", proc.stderr)
 
+    def test_ignores_root_repo_license_files_only(self) -> None:
+        policy_text = """
+version: 1
+defaults:
+  block_at: high
+  warn_at: low
+tools:
+  trivy:
+    enabled: true
+    block_at: high
+    warn_at: low
+    ignore_repo_license_files: true
+"""
+        trivy_rule = {
+            "id": ":CC-BY-4.0",
+            "name": "License",
+            "properties": {"tags": ["license", "security", "LOW"], "security-severity": "2.0"},
+        }
+        non_lic_rule = {
+            "id": "DS001",
+            "name": "Misconfiguration",
+            "properties": {"tags": ["misconfiguration", "LOW"], "security-severity": "2.0"},
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            pol_path, specs = self._write_files(
+                tmp,
+                policy_text,
+                {
+                    "trivy": _make_sarif(
+                        "Trivy",
+                        [
+                            _make_result(
+                                ":CC-BY-4.0",
+                                "Loose%20File%20License%28s%29",
+                                level="note",
+                                message="Artifact: Loose File License(s)\nLicense CC-BY-4.0\n Path: LICENSE",
+                            ),
+                            _make_result(
+                                ":CC-BY-4.0",
+                                "COPYING.txt",
+                                level="note",
+                                message="License CC-BY-4.0",
+                            ),
+                            _make_result(
+                                ":CC-BY-4.0",
+                                "vendor/LICENSE",
+                                level="note",
+                                message="License CC-BY-4.0",
+                            ),
+                            _make_result(
+                                "DS001",
+                                "LICENSE",
+                                level="note",
+                                message="Non-license finding",
+                            ),
+                        ],
+                        rules=[trivy_rule, non_lic_rule],
+                    )
+                },
+            )
+            pol = gate.load_policy(pol_path)
+            _, report, rc = gate.evaluate_gate(specs, pol, today=dt.date(2026, 12, 27))
+        self.assertEqual(rc, 0)
+        self.assertEqual(report["totals"]["suppressed_repo_licenses"], 2)
+        self.assertEqual(report["totals"]["warned"], 2)
+        warned_pairs = {(w["rule_id"], w["path"]) for w in report["warned"]}
+        self.assertEqual(warned_pairs, {(":CC-BY-4.0", "vendor/LICENSE"), ("DS001", "LICENSE")})
+
+    def test_root_license_warns_when_flag_disabled(self) -> None:
+        policy_text = """
+version: 1
+tools:
+  trivy:
+    enabled: true
+    ignore_repo_license_files: false
+"""
+        trivy_rule = {
+            "id": ":Apache-2.0",
+            "name": "License",
+            "properties": {"tags": ["license", "LOW"]},
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            pol_path, specs = self._write_files(
+                tmp,
+                policy_text,
+                {
+                    "trivy": _make_sarif(
+                        "Trivy",
+                        [_make_result(":Apache-2.0", "LICENSE", level="note")],
+                        rules=[trivy_rule],
+                    )
+                },
+            )
+            pol = gate.load_policy(pol_path)
+            _, report, rc = gate.evaluate_gate(specs, pol, today=dt.date(2026, 12, 27))
+        self.assertEqual(rc, 0)
+        self.assertEqual(report["totals"]["suppressed_repo_licenses"], 0)
+        self.assertEqual(report["totals"]["warned"], 1)
+
+    def test_rejects_ignore_repo_license_files_on_non_trivy_tool(self) -> None:
+        policy_text = """
+version: 1
+tools:
+  opengrep:
+    enabled: true
+    ignore_repo_license_files: true
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            pol_path = Path(tmp) / "policy.yaml"
+            pol_path.write_text(policy_text, encoding="utf-8")
+            with self.assertRaises(gate.PolicyError):
+                gate.load_policy(pol_path)
+
 
 if __name__ == "__main__":
     unittest.main()

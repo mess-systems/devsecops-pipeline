@@ -24,7 +24,7 @@ Verified on 2026-12-27.
 | --- | --- | --- | --- | --- |
 | Opengrep | `v2.2.0` | LGPL-2.1 | Static analysis (SAST), SARIF output | [release](https://github.com/opengrep/opengrep/releases/tag/v2.2.0) |
 | AikidoSec/opengrep-rules | `7ac79affecf709eb7263a243b518a417cd7e0ab2` (2026-06-04) | MIT | Distributable Opengrep ruleset | [commit](https://github.com/AikidoSec/opengrep-rules/commit/7ac79affecf709eb7263a243b518a417cd7e0ab2) |
-| betterleaks | `v2.0.3` | MIT | Secret scanning (`fs` or `git`), JSON v1 → SARIF | [release](https://github.com/betterleaks/betterleaks/releases/tag/v2.0.3) |
+| betterleaks | `v2.0.3` | MIT | Secret scanning (`git` history default in CI, `fs` default locally), JSON v1 → SARIF | [release](https://github.com/betterleaks/betterleaks/releases/tag/v2.0.3) |
 | Trivy | `v0.77.0` | Apache-2.0 | `fs` scan: `vuln`, `misconfig`, `license` (`--license-full`), SARIF | [release](https://github.com/aquasecurity/trivy/releases/tag/v0.77.0) |
 
 ### Important upstream findings
@@ -76,6 +76,13 @@ Default thresholds in `policy/default-policy.yaml`:
 | `betterleaks` | `true` | `low` | `medium` |
 | `trivy` | `true` | `low` | `high` |
 
+For `trivy`, `default-policy.yaml` sets `ignore_repo_license_files: true`. This
+ignores Trivy license notices only for the repository's own top-level `LICENSE`,
+`COPYING`, and `NOTICE` files (including `.md` and `.txt` variants). Subdirectory
+files (such as `vendor/LICENSE` or `third_party/COPYING`), dependency licenses, and
+non-license findings are still evaluated normally. Suppressed root license notices are
+counted in the gate report (`suppressed_repo_licenses`) for transparency.
+
 ### Exceptions
 
 Every exception entry in `exceptions:` must declare:
@@ -118,6 +125,7 @@ jobs:
     uses: mess-systems/devsecops-pipeline/.github/workflows/devsecops-stage1.yml@main
     with:
       policy_path: .devsecops/policy.yaml
+      betterleaks_mode: git # default in CI (checks out fetch-depth: 0)
 ```
 
 Pin `@<commit-sha>` instead of `@main` once a release tag is published.
@@ -150,7 +158,8 @@ Or invoke [`scripts/run-local.sh`](scripts/run-local.sh) directly:
 ./scripts/run-local.sh --target /path/to/repo --policy /path/to/repo/.devsecops/policy.yaml --out-dir .devsecops-out
 ```
 
-Pass `--offline-trivy` after the first DB download to skip Trivy update checks.
+Pass `--betterleaks-mode git` to scan full git history locally (matching the CI default),
+and `--offline-trivy` after the first DB download to skip Trivy update checks.
 
 ## Roadmap (Not Yet Implemented)
 

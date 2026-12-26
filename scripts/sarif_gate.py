@@ -35,6 +35,20 @@ SEVERITY_ORDER: dict[str, int] = {
 
 ISO_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
+REPO_LICENSE_FILENAMES = frozenset(
+    {
+        "license",
+        "license.md",
+        "license.txt",
+        "copying",
+        "copying.md",
+        "copying.txt",
+        "notice",
+        "notice.md",
+        "notice.txt",
+    }
+)
+
 
 class PolicyError(ValueError):
     """Raised when a policy file cannot be parsed or violates schema rules."""
@@ -334,17 +348,29 @@ def load_policy(path: Path) -> dict[str, Any]:
     for tool_name, cfg in tools_raw.items():
         if not isinstance(cfg, dict):
             raise PolicyError(f"tools.{tool_name} must be a mapping")
-        unknown_tkeys = set(cfg.keys()) - {"enabled", "block_at", "warn_at"}
+        norm_tool_name = tool_name.strip().lower()
+        allowed_tkeys = {"enabled", "block_at", "warn_at"}
+        if norm_tool_name == "trivy":
+            allowed_tkeys.add("ignore_repo_license_files")
+        unknown_tkeys = set(cfg.keys()) - allowed_tkeys
         if unknown_tkeys:
             raise PolicyError(f"Unknown key(s) in tools.{tool_name}: {sorted(unknown_tkeys)}")
         enabled = cfg.get("enabled", True)
         if not isinstance(enabled, bool):
             raise PolicyError(f"tools.{tool_name}.enabled must be boolean, got {enabled!r}")
-        tools[tool_name.strip().lower()] = {
+        tool_entry: dict[str, Any] = {
             "enabled": enabled,
             "block_at": _validate_severity(cfg.get("block_at", default_block), f"tools.{tool_name}.block_at"),
             "warn_at": _validate_severity(cfg.get("warn_at", default_warn), f"tools.{tool_name}.warn_at"),
         }
+        if norm_tool_name == "trivy":
+            ignore_repo_lic = cfg.get("ignore_repo_license_files", False)
+            if not isinstance(ignore_repo_lic, bool):
+                raise PolicyError(
+                    f"tools.{tool_name}.ignore_repo_license_files must be boolean, got {ignore_repo_lic!r}"
+                )
+            tool_entry["ignore_repo_license_files"] = ignore_repo_lic
+        tools[norm_tool_name] = tool_entry
 
     exceptions_raw = raw.get("exceptions")
     if exceptions_raw is None:
@@ -495,6 +521,24 @@ def _parse_sarif_arg(spec: str) -> tuple[str | None, Path]:
     return None, Path(spec.strip())
 
 
+def _is_trivy_license_finding(rule_id: str, rule_obj: dict[str, Any]) -> bool:
+    if rule_id.startswith(":"):
+        return True
+    rule_name = str(rule_obj.get("name") or "").strip().lower()
+    if rule_name == "license":
+        return True
+    tags = (rule_obj.get("properties") or {}).get("tags") or []
+    if isinstance(tags, list):
+        return any(str(t).strip().lower() == "license" for t in tags)
+    return False
+
+
+def _is_root_repo_license_file(path: str) -> bool:
+    if not path or "/" in path or "\\" in path:
+        return False
+    return path.strip().lower() in REPO_LICENSE_FILENAMES
+
+
 def _match_exception(
     finding: dict[str, Any],
     exceptions: list[dict[str, Any]],
@@ -558,6 +602,9 @@ def evaluate_gate(
                         "path": path_str,
                         "line": line_no,
                         "message": summary_msg,
+                        "is_license": _is_trivy_license_finding(rule_id, rule_obj)
+                        if tool_name == "trivy"
+                        else False,
                     }
                 )
 
@@ -593,11 +640,13 @@ def evaluate_gate(
     warned: list[dict[str, Any]] = []
     ignored_below_warn: list[dict[str, Any]] = []
     excepted: list[dict[str, Any]] = []
+    suppressed_repo_licenses: list[dict[str, Any]] = []
     disabled_tool_findings = 0
 
     for f in findings:
         tool_name = f["tool"]
         sev = f["severity"]
+        public_f = {k: v for k, v in f.items() if k != "is_license"}
         counts_by_tool.setdefault(tool_name, {k: 0 for k in SEVERITY_ORDER})
         counts_by_tool[tool_name][sev] += 1
 
@@ -606,12 +655,22 @@ def evaluate_gate(
             disabled_tool_findings += 1
             continue
 
+        if (
+            tool_name == "trivy"
+            and tool_cfg is not None
+            and tool_cfg.get("ignore_repo_license_files", False)
+            and f.get("is_license", False)
+            and _is_root_repo_license_file(f["path"])
+        ):
+            suppressed_repo_licenses.append(public_f)
+            continue
+
         block_at = (tool_cfg or policy["defaults"])["block_at"]
         warn_at = (tool_cfg or policy["defaults"])["warn_at"]
 
-        exc = _match_exception(f, active_exceptions)
+        exc = _match_exception(public_f, active_exceptions)
         if exc is not None:
-            entry = dict(f)
+            entry = dict(public_f)
             entry["exception_id"] = exc["id"]
             entry["exception_expires"] = exc["expires"].isoformat()
             entry["exception_reason"] = exc["reason"]
@@ -620,11 +679,11 @@ def evaluate_gate(
 
         sev_rank = SEVERITY_ORDER[sev]
         if sev_rank >= SEVERITY_ORDER[block_at]:
-            blocked.append(f)
+            blocked.append(public_f)
         elif sev_rank >= SEVERITY_ORDER[warn_at]:
-            warned.append(f)
+            warned.append(public_f)
         else:
-            ignored_below_warn.append(f)
+            ignored_below_warn.append(public_f)
 
     passed = len(blocked) == 0 and len(expired_exceptions) == 0
     verdict = "PASS" if passed else "FAIL"
@@ -645,6 +704,7 @@ def evaluate_gate(
             "blocked": len(blocked),
             "warned": len(warned),
             "excepted": len(excepted),
+            "suppressed_repo_licenses": len(suppressed_repo_licenses),
             "below_warn": len(ignored_below_warn),
             "disabled_tool_findings": disabled_tool_findings,
             "expired_exceptions": len(expired_exceptions),
@@ -652,6 +712,7 @@ def evaluate_gate(
         "blocked": blocked,
         "warned": warned,
         "excepted": excepted,
+        "suppressed_repo_licenses": suppressed_repo_licenses,
         "expired_exceptions": expired_exceptions,
     }
     return merged_sarif, report, 0 if passed else 1
@@ -687,6 +748,7 @@ def format_markdown_summary(report: dict[str, Any]) -> str:
             f"- **Blocked:** {t['blocked']}",
             f"- **Warned:** {t['warned']}",
             f"- **Excepted (active):** {t['excepted']}",
+            f"- **Repo license files ignored:** {t['suppressed_repo_licenses']}",
             f"- **Expired exceptions:** {t['expired_exceptions']}",
         ]
     )
