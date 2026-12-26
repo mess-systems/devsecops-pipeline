@@ -161,11 +161,38 @@ Or invoke [`scripts/run-local.sh`](scripts/run-local.sh) directly:
 Pass `--betterleaks-mode git` to scan full git history locally (matching the CI default),
 and `--offline-trivy` after the first DB download to skip Trivy update checks.
 
+## Stage 2 (TS/Bun, Containers, Shell, GitHub Actions, Lockfile SCA)
+
+Added on branch `feat/stage2-ts-iac` after piloting Stage 1 on `linked-workspace`
+(a TypeScript/Bun monorepo with Dockerfile, shell scripts, and GitHub Actions workflows —
+zero Kotlin/Java/Python/Go files).
+
+All Stage 2 binaries are pinned in [`tools.lock.yaml`](tools.lock.yaml) and downloaded
+at runtime by [`scripts/install-stage2-tools.sh`](scripts/install-stage2-tools.sh).
+GPL-3.0 binaries (`hadolint`, `shellcheck`) are never vendored or linked in this
+Apache-2.0 repository.
+
+| Component | Version | License | Format | Checksum source | Upstream |
+| --- | --- | --- | --- | --- | --- |
+| hadolint | `v2.17.0` | GPL-3.0 | Native SARIF | Upstream `checksums.sha256` | [release](https://github.com/hadolint/hadolint/releases/tag/v2.17.0) |
+| shellcheck | `v0.12.0` | GPL-3.0 | JSON1 → SARIF ([`scripts/shellcheck_to_sarif.py`](scripts/shellcheck_to_sarif.py)) | Computed from official release archive | [release](https://github.com/koalaman/shellcheck/releases/tag/v0.12.0) |
+| zizmor | `v1.33.1` | MIT | Native SARIF (`--offline`) | Computed from official release archive | [release](https://github.com/zizmorcore/zizmor/releases/tag/v1.33.1) |
+| osv-scanner | `v2.8.1` | Apache-2.0 | Native SARIF (`bun.lock` & others) | Upstream `osv-scanner_SHA256SUMS` | [release](https://github.com/google/osv-scanner/releases/tag/v2.8.1) |
+
+Default Stage 2 policy: [`policy/stage2-ts-iac-policy.yaml`](policy/stage2-ts-iac-policy.yaml).
+Stage 2 runner also enables Trivy `--include-dev-deps` so dev-dependency CVEs in
+lockfiles are visible to the policy gate.
+
+```sh
+make install-stage2
+make scan-stage2 TARGET=/path/to/repo
+```
+
 ## Roadmap (Not Yet Implemented)
 
-Later stages planned after the Stage 1 pilot (not tested or included here):
-- Stage 2: additional language-specific scanners (e.g. SpotBugs + Find Security Bugs for
-  JVM/Kotlin, `gosec`, `Bandit`), own MIT-licensed Opengrep rules, SBOM/SCA
-  (`Syft`, `Grype` or `OSV-Scanner`, `Dependency-Track`), dedicated IaC scanners,
-  finding aggregation/triage (`DefectDojo`), release/rule signing (`minisign`, `cosign`).
+- Language-specific SAST for JVM/Kotlin (SpotBugs + Find Security Bugs), Go (`gosec`),
+  and Python (`Bandit`) — deferred until piloted on repositories that contain those languages.
+- Own MIT-licensed Opengrep ruleset (to close the `AikidoSec/opengrep-rules` coverage gap).
+- SBOM (`Syft`), `Dependency-Track`, finding aggregation/triage (`DefectDojo`),
+  release/rule signing (`minisign`, `cosign`).
 - Stage 3: LLM-assisted SARIF triage through a local model gateway with human sign-off.

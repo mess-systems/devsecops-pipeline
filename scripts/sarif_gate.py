@@ -474,7 +474,34 @@ def _normalize_finding_severity(result: dict[str, Any], rule: dict[str, Any]) ->
     return "unknown"
 
 
-def _extract_location(result: dict[str, Any]) -> tuple[str, int]:
+def _normalize_uri_path(raw_uri: str, base_dir: Path | None = None) -> str:
+    uri = unquote(raw_uri or "").strip()
+    if uri.startswith("file://"):
+        uri = uri[len("file://"):]
+    if base_dir is not None and uri.startswith("/"):
+        try:
+            uri = Path(uri).resolve().relative_to(base_dir.resolve()).as_posix()
+        except ValueError:
+            pass
+    uri = uri.replace("\\", "/")
+    while uri.startswith("./"):
+        uri = uri[2:]
+    return uri
+
+
+def _summarize_message(tool_name: str, raw_text: str) -> str:
+    lines = [ln.strip() for ln in (raw_text or "").strip().splitlines() if ln.strip()]
+    if not lines:
+        return ""
+    if tool_name == "trivy" and lines[0].startswith("Artifact:"):
+        for prefix in ("Message:", "Title:", "License ", "Vulnerability "):
+            for ln in lines[1:]:
+                if ln.startswith(prefix):
+                    return ln
+    return lines[0]
+
+
+def _extract_location(result: dict[str, Any], base_dir: Path | None = None) -> tuple[str, int]:
     locs = result.get("locations") or []
     uri = ""
     line = 1
@@ -496,7 +523,7 @@ def _extract_location(result: dict[str, Any]) -> tuple[str, int]:
         if match:
             uri = match.group(1).strip()
 
-    return uri.lstrip("./") if uri.startswith("./") else uri, line
+    return _normalize_uri_path(uri, base_dir=base_dir), line
 
 
 def _load_sarif_file(path: Path) -> dict[str, Any]:
@@ -560,6 +587,7 @@ def evaluate_gate(
     policy: dict[str, Any],
     today: dt.date,
     allow_missing_tools: bool = False,
+    base_dir: Path | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any], int]:
     merged_runs: list[dict[str, Any]] = []
     seen_tools: set[str] = set()
@@ -591,9 +619,8 @@ def evaluate_gate(
                     if 0 <= idx < len(rules_list) and isinstance(rules_list[idx], dict):
                         rule_obj = rules_list[idx]
                 severity = _normalize_finding_severity(res, rule_obj)
-                path_str, line_no = _extract_location(res)
-                msg = str((res.get("message") or {}).get("text") or "").strip().splitlines()
-                summary_msg = msg[0] if msg else ""
+                path_str, line_no = _extract_location(res, base_dir=base_dir)
+                summary_msg = _summarize_message(tool_name, str((res.get("message") or {}).get("text") or ""))
                 findings.append(
                     {
                         "tool": tool_name,
@@ -720,7 +747,7 @@ def evaluate_gate(
 
 def format_markdown_summary(report: dict[str, Any]) -> str:
     lines = [
-        f"## DevSecOps Stage 1 Gate: {report['verdict']}",
+        f"## DevSecOps Policy Gate: {report['verdict']}",
         "",
         f"Evaluation date (UTC): `{report['today']}`",
         "",
@@ -829,6 +856,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         action="store_true",
         help="Do not fail if a tool enabled in the policy has no --sarif input.",
     )
+    parser.add_argument(
+        "--base-dir",
+        default=None,
+        help="Optional repository root used to relativize absolute/file:// URIs in reports.",
+    )
     return parser.parse_args(argv)
 
 
@@ -846,6 +878,7 @@ def main(argv: list[str] | None = None) -> int:
             policy=policy,
             today=today,
             allow_missing_tools=args.allow_missing_tools,
+            base_dir=Path(args.base_dir) if args.base_dir else None,
         )
     except (PolicyError, ValueError, OSError) as exc:
         print(f"error: {exc}", file=sys.stderr)
