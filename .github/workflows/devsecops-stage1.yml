@@ -1,0 +1,108 @@
+name: devsecops-stage1
+
+on:
+  workflow_call:
+    inputs:
+      pipeline_repository:
+        description: "Repository hosting this reusable pipeline"
+        type: string
+        required: false
+        default: "mess-systems/devsecops-pipeline"
+      pipeline_ref:
+        description: "Git ref or SHA of devsecops-pipeline"
+        type: string
+        required: false
+        default: "main"
+      policy_path:
+        description: "Path to project policy YAML/JSON inside the caller repository"
+        type: string
+        required: false
+        default: ".devsecops/policy.yaml"
+      betterleaks_mode:
+        description: "betterleaks scan mode: fs or git"
+        type: string
+        required: false
+        default: "fs"
+      python_version:
+        description: "Python version for converter and SARIF gate"
+        type: string
+        required: false
+        default: "3.13"
+      artifact_name:
+        description: "Name of the uploaded SARIF and summary artifact"
+        type: string
+        required: false
+        default: "devsecops-stage1-reports"
+    outputs:
+      verdict:
+        description: "Gate verdict (PASS or FAIL)"
+        value: ${{ jobs.stage1.outputs.verdict }}
+
+permissions:
+  contents: read
+
+jobs:
+  stage1:
+    name: Stage 1 scans and SARIF gate
+    runs-on: ubuntu-latest
+    outputs:
+      verdict: ${{ steps.gate.outputs.verdict }}
+    steps:
+      - name: Checkout target repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: target
+          fetch-depth: ${{ inputs.betterleaks_mode == 'git' && 0 || 1 }}
+
+      - name: Checkout devsecops-pipeline
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ inputs.pipeline_repository }}
+          ref: ${{ inputs.pipeline_ref }}
+          path: pipeline
+
+      - name: Setup Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ inputs.python_version }}
+
+      - name: Install pinned Stage 1 scanners
+        run: ./pipeline/scripts/install-tools.sh "${RUNNER_TEMP}/devsecops-tools"
+
+      - name: Run Stage 1 scans and SARIF gate
+        id: gate
+        shell: bash
+        env:
+          INPUT_POLICY_PATH: ${{ inputs.policy_path }}
+          INPUT_BL_MODE: ${{ inputs.betterleaks_mode }}
+        run: |
+          set +e
+          POLICY_ARG="target/${INPUT_POLICY_PATH:-.devsecops/policy.yaml}"
+          if [ ! -f "$POLICY_ARG" ]; then
+            echo "::notice::Project policy not found at $POLICY_ARG; falling back to default-policy.yaml"
+            POLICY_ARG="pipeline/policy/default-policy.yaml"
+          fi
+          ./pipeline/scripts/run-local.sh \
+            --target target \
+            --policy "$POLICY_ARG" \
+            --out-dir reports \
+            --tools-dir "${RUNNER_TEMP}/devsecops-tools" \
+            --betterleaks-mode "${INPUT_BL_MODE:-fs}"
+          GATE_RC=$?
+          if [ -f reports/summary.md ]; then
+            cat reports/summary.md >> "$GITHUB_STEP_SUMMARY"
+          fi
+          VERDICT="FAIL"
+          if [ "$GATE_RC" -eq 0 ]; then
+            VERDICT="PASS"
+          fi
+          echo "verdict=$VERDICT" >> "$GITHUB_OUTPUT"
+          exit "$GATE_RC"
+
+      - name: Upload SARIF and gate reports
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ inputs.artifact_name }}
+          path: reports/
+          if-no-files-found: warn

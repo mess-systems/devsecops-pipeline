@@ -1,0 +1,10 @@
+# Runtime artifacts & downloaded tools
+.devsecops-out/
+.devsecops-tools/
+rules/*
+!rules/.gitkeep
+*.sarif
+*.sarif.json
+__pycache__/
+*.py[cod]
+.pytest_cache/

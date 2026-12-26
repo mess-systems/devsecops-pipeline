@@ -1,0 +1,2 @@
+# Third-party rules are not vendored in this repository.
+# scripts/install-tools.sh downloads pinned AikidoSec/opengrep-rules (MIT) at runtime.

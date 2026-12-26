@@ -1,0 +1,26 @@
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+      - name: Check shell and Python syntax
+        run: |
+          bash -n scripts/install-tools.sh scripts/run-local.sh
+          python3 -m py_compile scripts/betterleaks_to_sarif.py scripts/sarif_gate.py
+      - name: Run unit tests
+        run: python3 -m unittest discover -s tests -v
+      - name: Self-scan with Stage 1 pipeline
+        run: ./scripts/run-local.sh --target . --policy policy/default-policy.yaml --out-dir .devsecops-out --tools-dir "${RUNNER_TEMP}/devsecops-tools"

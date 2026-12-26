@@ -1,0 +1,127 @@
+name: devsecops-stage1
+
+# Forgejo Actions equivalent of .github/workflows/devsecops-stage1.yml.
+# Compatibility notes (Forgejo v17.0 docs, https://forgejo.org/docs/latest/user/actions/):
+# - jobs.<id>.permissions is ignored by Forgejo Actions, so it is omitted here.
+# - Default Forgejo Runner images (Debian bookworm + Node.js) may lack curl, tar,
+#   sha256sum, bash, or python3; ensure the runner image provides them.
+# - Upstream actions/upload-artifact@v4+ fails the GHES check on Forgejo; this
+#   workflow uses the patched https://code.forgejo.org/forgejo/upload-artifact@v5.
+# - Empty workflow_call input defaults are not exposed by Forgejo Runner, so shell
+#   fallback defaults are applied in the run step.
+# - Not yet executed against a live Forgejo instance.
+
+on:
+  workflow_call:
+    inputs:
+      pipeline_repository:
+        description: "Repository hosting this reusable pipeline"
+        type: string
+        required: false
+        default: "mess-systems/devsecops-pipeline"
+      pipeline_ref:
+        description: "Git ref or SHA of devsecops-pipeline"
+        type: string
+        required: false
+        default: "main"
+      policy_path:
+        description: "Path to project policy YAML/JSON inside the caller repository"
+        type: string
+        required: false
+        default: ".devsecops/policy.yaml"
+      betterleaks_mode:
+        description: "betterleaks scan mode: fs or git"
+        type: string
+        required: false
+        default: "fs"
+      python_version:
+        description: "Python version for converter and SARIF gate"
+        type: string
+        required: false
+        default: "3.13"
+      artifact_name:
+        description: "Name of the uploaded SARIF and summary artifact"
+        type: string
+        required: false
+        default: "devsecops-stage1-reports"
+    outputs:
+      verdict:
+        description: "Gate verdict (PASS or FAIL)"
+        value: ${{ jobs.stage1.outputs.verdict }}
+
+jobs:
+  stage1:
+    name: Stage 1 scans and SARIF gate
+    runs-on: docker
+    outputs:
+      verdict: ${{ steps.gate.outputs.verdict }}
+    steps:
+      - name: Checkout target repository
+        uses: https://code.forgejo.org/actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: target
+          fetch-depth: ${{ inputs.betterleaks_mode == 'git' && 0 || 1 }}
+
+      - name: Checkout devsecops-pipeline
+        uses: https://code.forgejo.org/actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ inputs.pipeline_repository }}
+          ref: ${{ inputs.pipeline_ref }}
+          path: pipeline
+
+      - name: Setup Python
+        uses: https://code.forgejo.org/actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ inputs.python_version }}
+
+      - name: Check required CLI tools
+        shell: bash
+        run: |
+          for cmd in curl tar sha256sum python3; do
+            command -v "$cmd" >/dev/null 2>&1 || {
+              echo "Missing required tool in runner image: $cmd" >&2
+              exit 2
+            }
+          done
+
+      - name: Install pinned Stage 1 scanners
+        shell: bash
+        run: ./pipeline/scripts/install-tools.sh "${RUNNER_TEMP:-/tmp}/devsecops-tools"
+
+      - name: Run Stage 1 scans and SARIF gate
+        id: gate
+        shell: bash
+        env:
+          INPUT_POLICY_PATH: ${{ inputs.policy_path }}
+          INPUT_BL_MODE: ${{ inputs.betterleaks_mode }}
+        run: |
+          set +e
+          POLICY_ARG="target/${INPUT_POLICY_PATH:-.devsecops/policy.yaml}"
+          if [ ! -f "$POLICY_ARG" ]; then
+            echo "Project policy not found at $POLICY_ARG; falling back to default-policy.yaml"
+            POLICY_ARG="pipeline/policy/default-policy.yaml"
+          fi
+          ./pipeline/scripts/run-local.sh \
+            --target target \
+            --policy "$POLICY_ARG" \
+            --out-dir reports \
+            --tools-dir "${RUNNER_TEMP:-/tmp}/devsecops-tools" \
+            --betterleaks-mode "${INPUT_BL_MODE:-fs}"
+          GATE_RC=$?
+          if [ -n "${GITHUB_STEP_SUMMARY:-}" ] && [ -f reports/summary.md ]; then
+            cat reports/summary.md >> "$GITHUB_STEP_SUMMARY"
+          fi
+          VERDICT="FAIL"
+          if [ "$GATE_RC" -eq 0 ]; then
+            VERDICT="PASS"
+          fi
+          echo "verdict=$VERDICT" >> "$GITHUB_OUTPUT"
+          exit "$GATE_RC"
+
+      - name: Upload SARIF and gate reports
+        if: always()
+        uses: https://code.forgejo.org/forgejo/upload-artifact@cb8afe72b42edc798abfb8fcb556cf660d894245 # v5
+        with:
+          name: ${{ inputs.artifact_name }}
+          path: reports/
+          if-no-files-found: warn
